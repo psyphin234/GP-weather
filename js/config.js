@@ -34,7 +34,8 @@
   // 2 = CAPE >= cape2 AND rain chance >= pop2
   // 1 = CAPE >= cape1 AND rain chance >= pop1
   // 0 = anything else
-  var STORM = { cape1: 500, pop1: 20, cape2: 1000, pop2: 40 };
+  // hours: the panel shows this many hours from the one running now
+  var STORM = { cape1: 500, pop1: 20, cape2: 1000, pop2: 40, hours: 12 };
 
   // ---- night survivability flags ---------------------------------------------
   var NIGHT = {

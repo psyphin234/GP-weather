@@ -208,62 +208,61 @@
     var box = $("storm-body");
     box.textContent = "";
     if (!cache) { box.appendChild(el("p", { class: lastError ? "warn" : "muted", text: noDataText() })); return; }
-    var per = cache.data.map(function (loc) { return W.stormDays(loc, now, C.STORM); });
+    var n = C.STORM.hours;
+    $("storm-h").textContent = "Thunderstorms next " + n + " h";
+    // the next n hours from the one running now, so it never stops at midnight (owner, 2026-11-20)
+    var per = cache.data.map(function (loc) { return W.stormNext(loc, now, n, C.STORM); });
     var detail = el("p", { class: "tap-detail", id: "storm-tap", "aria-live": "polite", hidden: true });
 
-    [0].forEach(function (k) { // today only (owner, 2026-11-03)
-      var label = "Today";
-      var dayStart = per[0][k].hours.length ? per[0][k].hours[0].t : null;
-      // region summary
-      var tsAreas = [], first = null, last = null, maxCape = 0, maxCapeAt = "", maxPop = 0, hail = false;
-      per.forEach(function (d, i) {
-        var s = d[k].summary;
-        if (s.tsCount) {
-          tsAreas.push(C.LOCATIONS[i].short);
-          if (first === null || s.tsFirst < first) first = s.tsFirst;
-          if (last === null || s.tsLast > last) last = s.tsLast;
-        }
-        if (s.hail) hail = true;
-        if (s.maxCape > maxCape) { maxCape = s.maxCape; maxCapeAt = C.LOCATIONS[i].short; }
-        if (s.maxPop > maxPop) maxPop = s.maxPop;
-      });
-      var maxLvl = per.reduce(function (m, d) { return Math.max(m, d[k].summary.maxLevel); }, 0);
-      var head = el("div", { class: "day-head" }, [
-        el("span", { class: "badge lv" + maxLvl, text: LEVEL_TEXT[maxLvl] }),
-        el("strong", { class: "headline", text: tsAreas.length
-          ? hmS(first) + "–" + hmS(last + 3600) + " · " + tsAreas.length + " of " + per.length + " areas" + (hail ? " · hail" : "")
-          : "No storms forecast" })
-      ]);
-      var lines = [];
-
-      // grid: rows = areas, 24 hourly cells
-      var grid = el("div", { class: "storm-grid", role: "table", "aria-label": label + " storm risk by hour" });
-      var hdr = el("div", { class: "sg-row sg-hours", role: "row" }, [el("span", { class: "sg-name", role: "columnheader", text: "" })]);
-      for (var hr = 0; hr < 24; hr++) hdr.appendChild(el("span", { class: "sg-h", role: "columnheader", text: hr % 3 === 0 ? String(hr).padStart(2, "0") : "" }));
-      grid.appendChild(hdr);
-      per.forEach(function (d, i) {
-        var row = el("div", { class: "sg-row", role: "row" }, [el("span", { class: "sg-name", role: "rowheader", text: C.LOCATIONS[i].short })]);
-        var byHour = {};
-        d[k].hours.forEach(function (h) { byHour[h.hour] = h; });
-        for (var hr = 0; hr < 24; hr++) {
-          var h = byHour[hr];
-          if (!h) { row.appendChild(el("span", { class: "sg-c na", role: "cell" })); continue; }
-          var isNow = now >= h.t && now < h.t + 3600;
-          var txt = C.LOCATIONS[i].short + " " + String(hr).padStart(2, "0") + ":00: " + W.wmoText(h.code) +
-                    ", CAPE " + Math.round(h.cape || 0) + " J/kg, rain chance " + (h.pop || 0) + "% (" + LEVEL_TEXT[h.level] + ")";
-          row.appendChild(el("button", {
-            type: "button", class: "sg-c lv" + h.level + (h.past ? " past" : "") + (isNow ? " now" : ""),
-            role: "cell", title: txt, "aria-label": txt, "data-detail": txt
-          }));
-        }
-        grid.appendChild(row);
-      });
-      grid.addEventListener("click", function (ev) {
-        var t = ev.target.closest("[data-detail]");
-        if (t) { var d = $("storm-tap"); d.textContent = t.getAttribute("data-detail"); d.hidden = false; }
-      });
-      box.appendChild(el("div", { class: "storm-day" }, [head].concat(lines).concat([el("div", { class: "grid-scroll" }, [grid])])));
+    // region summary
+    var tsAreas = [], first = null, last = null, hail = false;
+    per.forEach(function (d, i) {
+      var s = d.summary;
+      if (s.tsCount) {
+        tsAreas.push(C.LOCATIONS[i].short);
+        if (first === null || s.tsFirst < first) first = s.tsFirst;
+        if (last === null || s.tsLast > last) last = s.tsLast;
+      }
+      if (s.hail) hail = true;
     });
+    var maxLvl = per.reduce(function (m, d) { return Math.max(m, d.summary.maxLevel); }, 0);
+    var head = el("div", { class: "day-head" }, [
+      el("span", { class: "badge lv" + maxLvl, text: LEVEL_TEXT[maxLvl] }),
+      el("strong", { class: "headline", text: tsAreas.length
+        ? hmS(first) + "–" + hmS(last + 3600) + " · " + tsAreas.length + " of " + per.length + " areas" + (hail ? " · hail" : "")
+        : "No storms forecast" })
+    ]);
+
+    // grid: rows = areas, one cell per hour; columns from the first area's hours
+    var cols = per[0].hours.map(function (h) { return h.t; });
+    var grid = el("div", { class: "storm-grid", role: "table", style: "--sg-n:" + Math.max(cols.length, 1),
+                           "aria-label": "Storm risk by hour, next " + n + " hours" });
+    var hdr = el("div", { class: "sg-row sg-hours", role: "row" }, [el("span", { class: "sg-name", role: "columnheader", text: "" })]);
+    per[0].hours.forEach(function (h) {
+      hdr.appendChild(el("span", { class: "sg-h", role: "columnheader", text: h.hour % 3 === 0 ? String(h.hour).padStart(2, "0") : "" }));
+    });
+    grid.appendChild(hdr);
+    per.forEach(function (d, i) {
+      var row = el("div", { class: "sg-row", role: "row" }, [el("span", { class: "sg-name", role: "rowheader", text: C.LOCATIONS[i].short })]);
+      var byT = {};
+      d.hours.forEach(function (h) { byT[h.t] = h; });
+      cols.forEach(function (t) {
+        var h = byT[t];
+        if (!h) { row.appendChild(el("span", { class: "sg-c na", role: "cell" })); return; }
+        var txt = C.LOCATIONS[i].short + " " + String(h.hour).padStart(2, "0") + ":00: " + W.wmoText(h.code) +
+                  ", CAPE " + Math.round(h.cape || 0) + " J/kg, rain chance " + (h.pop || 0) + "% (" + LEVEL_TEXT[h.level] + ")";
+        row.appendChild(el("button", {
+          type: "button", class: "sg-c lv" + h.level + (h.now ? " now" : ""),
+          role: "cell", title: txt, "aria-label": txt, "data-detail": txt
+        }));
+      });
+      grid.appendChild(row);
+    });
+    grid.addEventListener("click", function (ev) {
+      var t = ev.target.closest("[data-detail]");
+      if (t) { var d = $("storm-tap"); d.textContent = t.getAttribute("data-detail"); d.hidden = false; }
+    });
+    box.appendChild(el("div", { class: "storm-day" }, [head, el("div", { class: "grid-scroll" }, [grid])]));
     box.appendChild(detail);
     box.appendChild(el("div", { class: "legend" }, [
       el("span", null, [el("i", { class: "sg-c lv0" }), " Low"]),

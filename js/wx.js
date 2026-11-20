@@ -47,31 +47,29 @@
   function localDay(t, off) { return Math.floor((t + off) / 86400); }
   function localHour(t, off) { return Math.floor(((t + off) % 86400 + 86400) % 86400 / 3600); }
 
-  /* Today's and tomorrow's 24 hours for one location, with a storm level per hour
-     and a summary per day. `now` in UTC seconds. */
-  function stormDays(loc, now, cfg) {
-    var h = loc.hourly, off = loc.utc_offset_seconds || 0, today = localDay(now, off), days = [];
-    for (var k = 0; k < 2; k++) {
-      var day = today + k, hours = [], sum = { maxLevel: 0, maxCape: 0, maxPop: 0, tsFirst: null, tsLast: null, hail: false, tsCount: 0 };
-      for (var i = 0; i < h.time.length; i++) {
-        var t = h.time[i];
-        if (localDay(t, off) !== day) continue;
-        var code = h.weather_code[i], cape = h.cape[i], pop = h.precipitation_probability[i],
-            lvl = stormLevel(code, cape, pop, cfg);
-        hours.push({ t: t, hour: localHour(t, off), level: lvl, code: code, cape: cape, pop: pop, past: t + 3600 <= now });
-        if (lvl > sum.maxLevel) sum.maxLevel = lvl;
-        if (cape > sum.maxCape) sum.maxCape = cape;
-        if (pop > sum.maxPop) sum.maxPop = pop;
-        if (lvl === 3) {
-          sum.tsCount++;
-          if (sum.tsFirst === null) sum.tsFirst = t;
-          sum.tsLast = t;
-          if (code === 96 || code === 99) sum.hail = true;
-        }
+  /* The next `n` hours for one location, starting with the hour running now
+     (owner, 2026-11-20: "next 12 hours, not end at 12 every day"), with a storm
+     level per hour and a summary. `now` in UTC seconds. */
+  function stormNext(loc, now, n, cfg) {
+    var h = loc.hourly, off = loc.utc_offset_seconds || 0, hours = [],
+        sum = { maxLevel: 0, maxCape: 0, maxPop: 0, tsFirst: null, tsLast: null, hail: false, tsCount: 0 };
+    for (var i = 0; i < h.time.length && hours.length < n; i++) {
+      var t = h.time[i];
+      if (t + 3600 <= now) continue;
+      var code = h.weather_code[i], cape = h.cape[i], pop = h.precipitation_probability[i],
+          lvl = stormLevel(code, cape, pop, cfg);
+      hours.push({ t: t, hour: localHour(t, off), level: lvl, code: code, cape: cape, pop: pop, now: t <= now });
+      if (lvl > sum.maxLevel) sum.maxLevel = lvl;
+      if (cape > sum.maxCape) sum.maxCape = cape;
+      if (pop > sum.maxPop) sum.maxPop = pop;
+      if (lvl === 3) {
+        sum.tsCount++;
+        if (sum.tsFirst === null) sum.tsFirst = t;
+        sum.tsLast = t;
+        if (code === 96 || code === 99) sum.hail = true;
       }
-      days.push({ day: day, hours: hours, summary: sum });
     }
-    return days;
+    return { hours: hours, summary: sum };
   }
 
   /* The night that is running now or comes next: [sunset, next sunrise], from
@@ -204,7 +202,7 @@
     compass: compass,
     windChill: windChill,
     stormLevel: stormLevel,
-    stormDays: stormDays,
+    stormNext: stormNext,
     nightWindow: nightWindow,
     nightSummary: nightSummary,
     currentIndex: currentIndex,
