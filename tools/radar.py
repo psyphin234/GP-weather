@@ -481,6 +481,7 @@ RIV_STYLE = "grey-red"       # change when the look changes: the next run redraw
 RIV_RED = (225, 0, 0)
 RIV_EDGE = (255, 255, 255)   # edge around the red, and the label halo
 RIV_TEXT = (170, 0, 0)
+ROAD_INK = (0, 0, 0)         # major roads, place dots and names (owner, 2026-12-02)
 GREYS = [242, 234, 226, 216, 198, 180, 162, 144, 126, 108, 92, 78, 64, 52, 40, 28, 14]  # LEGEND order
 MAP_GREY = 185               # roads, borders, rings, storm outlines outside echo
 
@@ -540,6 +541,11 @@ def build_rivers(b, rivers):
     W, H = img.size
     ov = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
     d = ImageDraw.Draw(ov)
+    roads = [(r["n"], px(r["p"])) for r in rivers.get("roads", [])]
+    for _, pts in roads:     # major roads: black with a white edge, under the rivers
+        d.line(pts, fill=RIV_EDGE + (255,), width=int(4.2 * S), joint="curve")
+    for _, pts in roads:
+        d.line(pts, fill=ROAD_INK + (255,), width=int(2.2 * S), joint="curve")
     for dam in rivers["dams"]:
         d.polygon(px(dam["p"]), fill=(255, 150, 150, 170), outline=RIV_RED + (255,), width=2 * S)
     ways = [(r["n"], px(r["p"])) for r in rivers["rivers"]]
@@ -587,17 +593,36 @@ def build_rivers(b, rivers):
     region = np.zeros((H, W), bool)
     region[PLOT[1] + 2:PLOT[3] - 1, PLOT[0] + 2:PLOT[2] - 1] = True
 
-    def label(text, cands):
-        x0, y0, x1, y1 = dr.textbbox((0, 0), text, font=f, anchor="mm", stroke_width=2)
+    def label(text, cands, fill=RIV_TEXT, fnt=None, shield=False):
+        fnt = fnt or f
+        x0, y0, x1, y1 = dr.textbbox((0, 0), text, font=fnt, anchor="mm", stroke_width=0 if shield else 2)
+        pad = 3 if shield else 1
         for mx, my in cands:
-            bx0, by0, bx1, by1 = int(mx + x0) - 1, int(my + y0) - 1, int(mx + x1) + 2, int(my + y1) + 2
+            bx0, by0, bx1, by1 = int(mx + x0) - pad, int(my + y0) - pad, int(mx + x1) + pad + 1, int(my + y1) + pad + 1
             if bx0 < 0 or by0 < 0 or bx1 >= W or by1 >= H:
                 continue
             if region[by0:by1, bx0:bx1].all() and not taken[by0:by1, bx0:bx1].any():
-                dr.text((mx, my), text, font=f, anchor="mm", fill=RIV_TEXT, stroke_width=2, stroke_fill=RIV_EDGE)
+                if shield:  # route number in a small white box with a black border
+                    dr.rectangle((bx0 + 1, by0 + 1, bx1 - 2, by1 - 2), fill=(255, 255, 255), outline=ROAD_INK)
+                    dr.text((mx, my), text, font=fnt, anchor="mm", fill=ROAD_INK)
+                else:
+                    dr.text((mx, my), text, font=fnt, anchor="mm", fill=fill, stroke_width=2, stroke_fill=RIV_EDGE)
                 taken[by0:by1, bx0:bx1] = True
-                return True
-        return False
+                return (mx, my)
+        return None
+
+    # places first: a dot and the name beside it
+    big = font(14)
+    for pl in rivers.get("places", []):
+        (x, y), = px([pl["p"]], 1)
+        if not region[int(y), int(x)] if 0 <= int(x) < W and 0 <= int(y) < H else True:
+            continue
+        dr.ellipse((x - 5, y - 5, x + 5, y + 5), fill=ROAD_INK, outline=RIV_EDGE, width=2)
+        taken[int(y) - 6:int(y) + 7, int(x) - 6:int(x) + 7] = True
+        tw = dr.textlength(pl["n"], font=big) / 2 + 12
+        label(pl["n"], [(x + tw, y), (x - tw, y), (x, y - 18), (x, y + 18), (x + tw, y - 12), (x - tw, y + 12),
+                        (x + tw, y + 12), (x - tw, y - 12)],
+              fill=ROAD_INK, fnt=big)
 
     for dam in rivers["dams"]:
         p = np.array(px(dam["p"], 1))
@@ -618,6 +643,23 @@ def build_rivers(b, rivers):
                        key=lambda q: (q[0] - mid[0]) ** 2 + (q[1] - mid[1]) ** 2)
         label(n, cands)
 
+    # route numbers on the roads: up to two per road, well apart
+    sf = font(11)
+    byref = {}
+    for n, pts in roads:
+        byref.setdefault(n, []).extend((x / S, y / S) for x, y in pts)
+    for n, pts in byref.items():
+        pts = [(x, y) for x, y in pts if region[int(min(max(y, 0), H - 1)), int(min(max(x, 0), W - 1))]]
+        if not pts:
+            continue
+        mid = np.mean(pts, axis=0)
+        cands = sorted(pts, key=lambda q: (q[0] - mid[0]) ** 2 + (q[1] - mid[1]) ** 2)
+        first = label(n, cands, fnt=sf, shield=True)
+        if first:
+            far = sorted((q for q in pts if math.hypot(q[0] - first[0], q[1] - first[1]) > 220),
+                         key=lambda q: -math.hypot(q[0] - first[0], q[1] - first[1]))
+            label(n, far[len(far) // 3:] + far[:len(far) // 3], fnt=sf, shield=True)
+
     # key, in the empty bottom of the legend column
     kx, ky = 654, 594
     dr.line([(kx, ky), (kx + 22, ky)], fill=RIV_RED, width=3)
@@ -626,7 +668,7 @@ def build_rivers(b, rivers):
     dr.text((kx + 28, ky), "river,", font=small, anchor="lm", fill=(0, 0, 0))
     dr.text((kx + 28, ky + 13), "arrow = flow", font=small, anchor="lm", fill=(0, 0, 0))
     tiny = font(10)
-    dr.text((kx, ky + 34), "Rivers, dams:", font=tiny, anchor="lm", fill=(80, 80, 80))
+    dr.text((kx, ky + 34), "Map:", font=tiny, anchor="lm", fill=(80, 80, 80))
     dr.text((kx, ky + 46), "© OpenStreetMap", font=tiny, anchor="lm", fill=(80, 80, 80))
     return out
 

@@ -1,4 +1,5 @@
-"""Make tools/rivers.json: rivers and the big dams around Irene, from OpenStreetMap.
+"""Make tools/rivers.json: rivers, big dams, major roads and a few places around
+Irene, from OpenStreetMap.
 
 Usage: python tools/make_rivers.py     (one-off; needs internet. Re-run only to
        refresh the map data, then check the river image before committing.)
@@ -29,22 +30,30 @@ SHORT = {"Krokodilrivier": "Crocodile", "Crocodile River": "Crocodile", "Hennops
          "Soutpanspruit River": "Soutpanspruit", "Tolwane River": "Tolwane", "Sesmyl": "Sesmylspruit",
          "Diepsloot River": "Diepsloot", "Moretele River": "Moretele", "Kaal Spruit": "Kaalspruit",
          "Elandsrivier": "Elands", "Rietvlei Dam": ""}
+# major roads drawn too (owner, 2026-12-02: "add major roads ... N14, N1"), by route number
+ROADS = ["N1", "N3", "N4", "N12", "N14", "N17", "R21", "M1"]
+# places to mark (owner, same day: "PTA, JHB, Centurion, Lanseria, Sunninghill")
+PLACES = {"Pretoria": "Pretoria", "Johannesburg": "Johannesburg", "Centurion": "Centurion",
+          "Sunninghill": "Sunninghill", "Lanseria International Airport": "Lanseria"}
 OUT = os.path.join(os.path.dirname(__file__), "rivers.json")
 
 
+SERVERS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter",
+           "https://maps.mail.ru/osm/tools/overpass/api/interpreter"]
+
+
 def overpass(q):
-    req = urllib.request.Request("https://overpass-api.de/api/interpreter",
-                                 data=urllib.parse.urlencode({"data": q}).encode(),
-                                 headers={"User-Agent": "GP-weather map data (one-off)"})
-    for wait in (0, 30, 90):  # Overpass sends 502/429 when busy
+    data = urllib.parse.urlencode({"data": q}).encode()
+    for wait in (0, 30, 90):  # Overpass sends 502/429 when busy: try the mirrors, then wait
         time.sleep(wait)
-        try:
-            with urllib.request.urlopen(req, timeout=180) as r:
-                return json.load(r)["elements"]
-        except urllib.error.HTTPError as e:
-            if wait == 90 or e.code not in (429, 502, 503, 504):
-                raise
-            print("Overpass busy (%d), trying again" % e.code)
+        for url in SERVERS:
+            req = urllib.request.Request(url, data=data, headers={"User-Agent": "GP-weather map data (one-off)"})
+            try:
+                with urllib.request.urlopen(req, timeout=180) as r:
+                    return json.load(r)["elements"]
+            except (urllib.error.URLError, OSError, ValueError) as e:
+                print("%s: %s" % (url.split("/")[2], e))
+    raise SystemExit("Overpass unavailable, try later")
 
 
 def simplify(pts, tol_km=0.05):
@@ -111,10 +120,29 @@ def main():
                            for m in e["members"] if m["type"] == "way" and m.get("role") == "outer"])
         for ring in parts:
             dams.append({"n": name, "p": [list(p) for p in simplify(ring, 0.03)]})
+    roads = []
+    for e in overpass('[out:json][timeout:120];way["highway"~"^(motorway|trunk)$"]["ref"](%s);out tags geom;' % BBOX):
+        refs = [r.strip() for r in e["tags"]["ref"].split(";")]
+        ref = next((r for r in ROADS if r in refs), None)
+        if ref:
+            pts = [(round(g["lat"], 5), round(g["lon"], 5)) for g in e["geometry"]]
+            roads.append({"n": ref, "p": [list(p) for p in simplify(pts)]})
+    places = []
+    names = "|".join(PLACES)
+    for e in overpass('[out:json][timeout:120];(node["place"]["name"~"^(%s)$"](%s);'
+                      'nwr["aeroway"="aerodrome"]["name"~"^(%s)$"](%s););out center tags;' % (names, BBOX, names, BBOX)):
+        c = e.get("center", e)
+        n = PLACES[e["tags"]["name"]]
+        if n not in [p["n"] for p in places]:
+            places.append({"n": n, "p": [round(c["lat"], 5), round(c["lon"], 5)]})
+    missing = set(PLACES.values()) - {p["n"] for p in places}
+    if missing:
+        raise SystemExit("not found in OSM: %s" % ", ".join(sorted(missing)))
     with open(OUT, "w") as fh:
-        json.dump({"source": "© OpenStreetMap contributors, ODbL 1.0", "rivers": rivers, "dams": dams},
-                  fh, separators=(",", ":"))
-    print("%d river ways, %d dam rings -> %s (%d KB)" % (len(rivers), len(dams), OUT, os.path.getsize(OUT) // 1024))
+        json.dump({"source": "© OpenStreetMap contributors, ODbL 1.0", "rivers": rivers, "dams": dams,
+                   "roads": roads, "places": places}, fh, separators=(",", ":"))
+    print("%d river ways, %d dam rings, %d road ways, %d places -> %s (%d KB)" % (
+        len(rivers), len(dams), len(roads), len(places), OUT, os.path.getsize(OUT) // 1024))
 
 
 if __name__ == "__main__":
