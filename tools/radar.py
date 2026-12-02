@@ -472,7 +472,37 @@ R50_PX = 6.135
 R50_SHIFT = (-4.25, -5.25)
 RIVERS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rivers.json")
 RIV_ARROW_KM = 12      # a flow arrow every this many km along a river
-INK = (12, 20, 45)     # casing and label halo
+# Owner, 2026-12-02: white rivers on the colour image were hard to see ("perhaps
+# have the river image in greyscale, then the rivers in red"). So the radar is
+# redrawn in greys, one shade per dBZ level (light = weak, dark = heavy; plain
+# greyscale would make yellow lighter than green), the legend too, and the rivers
+# go on top in red with a thin white edge.
+RIV_STYLE = "grey-red"       # change when the look changes: the next run redraws
+RIV_RED = (225, 0, 0)
+RIV_EDGE = (255, 255, 255)   # edge around the red, and the label halo
+RIV_TEXT = (170, 0, 0)
+GREYS = [242, 234, 226, 216, 198, 180, 162, 144, 126, 108, 92, 78, 64, 52, 40, 28, 14]  # LEGEND order
+MAP_GREY = 185               # roads, borders, rings, storm outlines outside echo
+
+
+def grey_radar(rgb):
+    """The TITAN image in greys: echo by dBZ level (map lines inside echo filled
+    from the echo, as in the mosaic), other lines light grey, text black."""
+    out = np.full(rgb.shape[:2], 255, np.uint8)
+    x0, y0, x1, y1 = PLOT
+    lev = np.zeros(rgb.shape[:2], np.int8)
+    lev[y0:y1 + 1, x0:x1 + 1] = echo_levels(rgb[y0:y1 + 1, x0:x1 + 1])
+    outside = np.ones(rgb.shape[:2], bool)
+    outside[y0:y1 + 1, x0:x1 + 1] = False
+    for i, c in enumerate(LEGEND):  # legend boxes, outside the plot (70+ is pure red)
+        lev[outside & np.all(rgb == c, axis=2)] = i + 1
+    white = np.all(rgb == WHITE, axis=2)
+    dark = rgb.max(axis=2) < 60
+    out[~white] = MAP_GREY
+    out[dark] = 0
+    g = np.array([255] + GREYS, np.uint8)
+    out[lev > 0] = g[lev[lev > 0]]
+    return Image.fromarray(np.stack([out] * 3, axis=2))
 RIVER_LABELS = 13      # longest rivers get a name (more clutters the image)
 
 
@@ -497,6 +527,7 @@ def build_rivers(b, rivers):
     c = find_centre(rgb)
     if c is None:
         return None
+    img = grey_radar(rgb)
     lat0, lon0 = RADARS[0][2], RADARS[0][3]
     cx, cy = c[0] + R50_SHIFT[0], c[1] + R50_SHIFT[1]
     S = 3  # draw 3x size, then shrink: smooth lines
@@ -510,12 +541,12 @@ def build_rivers(b, rivers):
     ov = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
     d = ImageDraw.Draw(ov)
     for dam in rivers["dams"]:
-        d.polygon(px(dam["p"]), fill=(225, 240, 255, 165), outline=INK + (255,), width=S)
+        d.polygon(px(dam["p"]), fill=(255, 150, 150, 170), outline=RIV_RED + (255,), width=2 * S)
     ways = [(r["n"], px(r["p"])) for r in rivers["rivers"]]
-    for n, pts in ways:      # dark casing first, so crossings join cleanly
-        d.line(pts, fill=INK + (255,), width=int((4.8 if n else 3.2) * S), joint="curve")
+    for n, pts in ways:      # white edge first, so crossings join cleanly
+        d.line(pts, fill=RIV_EDGE + (255,), width=int((5.0 if n else 3.4) * S), joint="curve")
     for n, pts in ways:
-        d.line(pts, fill=(255, 255, 255, 255), width=int((2.4 if n else 1.4) * S), joint="curve")
+        d.line(pts, fill=RIV_RED + (255,), width=int((3.0 if n else 1.6) * S), joint="curve")
     # flow arrows: OSM draws waterways downstream, so they point the way it flows
     km_px = R50_PX * S
     for n, pts in ways:
@@ -542,7 +573,7 @@ def build_rivers(b, rivers):
             tip = (tx + ux * L / 2, ty + uy * L / 2)
             tri = [tip, (tip[0] - ux * L - uy * Wd, tip[1] - uy * L + ux * Wd),
                    (tip[0] - ux * L + uy * Wd, tip[1] - uy * L - ux * Wd)]
-            d.polygon(tri, fill=(255, 255, 255, 255), outline=INK + (255,), width=S)
+            d.polygon(tri, fill=RIV_RED + (255,), outline=RIV_EDGE + (255,), width=S)
     ov = ov.resize((W, H), Image.LANCZOS)
     clip = Image.new("L", (W, H), 0)
     ImageDraw.Draw(clip).rectangle(PLOT, fill=255)
@@ -563,7 +594,7 @@ def build_rivers(b, rivers):
             if bx0 < 0 or by0 < 0 or bx1 >= W or by1 >= H:
                 continue
             if region[by0:by1, bx0:bx1].all() and not taken[by0:by1, bx0:bx1].any():
-                dr.text((mx, my), text, font=f, anchor="mm", fill=(255, 255, 255), stroke_width=2, stroke_fill=INK)
+                dr.text((mx, my), text, font=f, anchor="mm", fill=RIV_TEXT, stroke_width=2, stroke_fill=RIV_EDGE)
                 taken[by0:by1, bx0:bx1] = True
                 return True
         return False
@@ -589,9 +620,8 @@ def build_rivers(b, rivers):
 
     # key, in the empty bottom of the legend column
     kx, ky = 654, 594
-    dr.line([(kx, ky), (kx + 22, ky)], fill=INK, width=4)
-    dr.line([(kx, ky), (kx + 22, ky)], fill=(255, 255, 255), width=2)
-    dr.polygon([(kx + 16, ky - 4), (kx + 23, ky), (kx + 16, ky + 4)], fill=(255, 255, 255), outline=INK)
+    dr.line([(kx, ky), (kx + 22, ky)], fill=RIV_RED, width=3)
+    dr.polygon([(kx + 15, ky - 5), (kx + 24, ky), (kx + 15, ky + 5)], fill=RIV_RED)
     small = font(11)
     dr.text((kx + 28, ky), "river,", font=small, anchor="lm", fill=(0, 0, 0))
     dr.text((kx + 28, ky + 13), "arrow = flow", font=small, anchor="lm", fill=(0, 0, 0))
@@ -770,7 +800,7 @@ def main(argv):
         buf = io.BytesIO()
         im.save(buf, "PNG", optimize=True)  # not quantized: keeps the dBZ colours exact
         with open(RIVERS_JSON, "rb") as fh:
-            h = hashlib.sha1(b + hashlib.sha1(fh.read()).digest()).hexdigest()
+            h = hashlib.sha1(b + hashlib.sha1(fh.read()).digest() + RIV_STYLE.encode()).hexdigest()
         entry["frames"] = add(key, entry["frames"], buf.getvalue(), "png", read_time(np.array(im)), h)
         entry["checked"] = now
     images[key] = entry
