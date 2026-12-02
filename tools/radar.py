@@ -9,7 +9,9 @@ on the phones for this. For each run it:
   3. fetches every SAWS 300 km radar near Gauteng, reads the time printed on each,
      and stitches them into one image (radar/mosaic-<ms>.png), also kept as a loop.
      Radars older than STALE_MIN are still drawn where no fresh radar covers, but
-     outlined with "OLD" across them (owner, 2026-11-05).
+     outlined with "OLD" across them (owner, 2026-11-05);
+  4. draws the rivers and big dams (tools/rivers.json, OpenStreetMap) on the Irene
+     50 km image (radar/IRS50-rivers-<ms>.png), also kept as a loop (2026-12-02).
 
 Usage: python tools/radar.py <site-dir>          (needs Pillow + numpy)
        python tools/radar.py <site-dir> --local <dir-with-gifs>   (no network; tests)
@@ -457,6 +459,148 @@ def build_mosaic(sources, now_ms):
 
 
 # ---------------------------------------------------------------- frames + main
+# ---------------------------------------------------------------- rivers on Irene 50 km
+# Owner, 2026-12-02: "another one underneath [Irene 50 km] that has the river
+# overview on the map ... so we can see if there is a storm up river". The Irene
+# 50 km image with the rivers and big dams from OpenStreetMap drawn on it
+# (tools/rivers.json, made by tools/make_rivers.py), arrows pointing downstream.
+# Placed on 2026-12-02 by lining up OSM motorways and trunk roads with the roads on
+# the image (80 % of road points within 1 px; the echo hides the rest): 6.135 px
+# per km (4x the 300 km image's 76.6 px / 50 km, as expected), image centre 4.25 px
+# left of and 5.25 px above the green axes' crossing.
+R50_PX = 6.135
+R50_SHIFT = (-4.25, -5.25)
+RIVERS_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), "rivers.json")
+RIV_ARROW_KM = 12      # a flow arrow every this many km along a river
+INK = (12, 20, 45)     # casing and label halo
+RIVER_LABELS = 13      # longest rivers get a name (more clutters the image)
+
+
+def load_rivers():
+    try:
+        with open(RIVERS_JSON) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def build_rivers(b, rivers):
+    """IRS50.gif bytes -> PIL image with the rivers drawn on, or None if the
+    image isn't a readable 50 km plot."""
+    try:
+        img = Image.open(io.BytesIO(b)).convert("RGB")
+    except Exception:
+        return None
+    rgb = np.array(img)
+    if rgb.shape[:2] != (691, 750):
+        return None
+    c = find_centre(rgb)
+    if c is None:
+        return None
+    lat0, lon0 = RADARS[0][2], RADARS[0][3]
+    cx, cy = c[0] + R50_SHIFT[0], c[1] + R50_SHIFT[1]
+    S = 3  # draw 3x size, then shrink: smooth lines
+
+    def px(pts, k=S):
+        a = np.array(pts, float)
+        x, y = aeqd_fwd(lat0, lon0, a[:, 0], a[:, 1])
+        return [((cx + xx * R50_PX) * k, (cy - yy * R50_PX) * k) for xx, yy in zip(x, y)]
+
+    W, H = img.size
+    ov = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    for dam in rivers["dams"]:
+        d.polygon(px(dam["p"]), fill=(225, 240, 255, 165), outline=INK + (255,), width=S)
+    ways = [(r["n"], px(r["p"])) for r in rivers["rivers"]]
+    for n, pts in ways:      # dark casing first, so crossings join cleanly
+        d.line(pts, fill=INK + (255,), width=int((4.8 if n else 3.2) * S), joint="curve")
+    for n, pts in ways:
+        d.line(pts, fill=(255, 255, 255, 255), width=int((2.4 if n else 1.4) * S), joint="curve")
+    # flow arrows: OSM draws waterways downstream, so they point the way it flows
+    km_px = R50_PX * S
+    for n, pts in ways:
+        if not n:
+            continue
+        seg = [math.hypot(b2[0] - a2[0], b2[1] - a2[1]) for a2, b2 in zip(pts, pts[1:])]
+        total = sum(seg) / km_px
+        if total < 3:
+            continue
+        marks = np.arange(RIV_ARROW_KM / 2, total, RIV_ARROW_KM) if total >= RIV_ARROW_KM / 2 else [total / 2]
+        run, i = 0.0, 0
+        for m in marks:
+            want = m * km_px
+            while i < len(seg) - 1 and run + seg[i] < want:
+                run += seg[i]
+                i += 1
+            if not seg[i]:
+                continue
+            (x1, y1), (x2, y2) = pts[i], pts[i + 1]
+            f = (want - run) / seg[i]
+            tx, ty = x1 + (x2 - x1) * f, y1 + (y2 - y1) * f
+            ux, uy = (x2 - x1) / seg[i], (y2 - y1) / seg[i]
+            L, Wd = 9 * S, 5 * S
+            tip = (tx + ux * L / 2, ty + uy * L / 2)
+            tri = [tip, (tip[0] - ux * L - uy * Wd, tip[1] - uy * L + ux * Wd),
+                   (tip[0] - ux * L + uy * Wd, tip[1] - uy * L - ux * Wd)]
+            d.polygon(tri, fill=(255, 255, 255, 255), outline=INK + (255,), width=S)
+    ov = ov.resize((W, H), Image.LANCZOS)
+    clip = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(clip).rectangle(PLOT, fill=255)
+    ov.putalpha(Image.fromarray(np.minimum(np.array(ov)[:, :, 3], np.array(clip))))
+    out = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+
+    # names: longest rivers first, each once, where the label is clear of the others
+    dr = ImageDraw.Draw(out)
+    f = font(13)
+    taken = np.zeros((H, W), bool)
+    region = np.zeros((H, W), bool)
+    region[PLOT[1] + 2:PLOT[3] - 1, PLOT[0] + 2:PLOT[2] - 1] = True
+
+    def label(text, cands):
+        x0, y0, x1, y1 = dr.textbbox((0, 0), text, font=f, anchor="mm", stroke_width=2)
+        for mx, my in cands:
+            bx0, by0, bx1, by1 = int(mx + x0) - 1, int(my + y0) - 1, int(mx + x1) + 2, int(my + y1) + 2
+            if bx0 < 0 or by0 < 0 or bx1 >= W or by1 >= H:
+                continue
+            if region[by0:by1, bx0:bx1].all() and not taken[by0:by1, bx0:bx1].any():
+                dr.text((mx, my), text, font=f, anchor="mm", fill=(255, 255, 255), stroke_width=2, stroke_fill=INK)
+                taken[by0:by1, bx0:bx1] = True
+                return True
+        return False
+
+    for dam in rivers["dams"]:
+        p = np.array(px(dam["p"], 1))
+        name = dam["n"].replace(" Dam", "")
+        mx, my = p.mean(axis=0)
+        label(name, [(mx, my), (mx, my - 14), (mx, my + 14), (mx + 30, my), (mx - 30, my)])
+    named = {}
+    for n, pts in ways:
+        if n:
+            named.setdefault(n, []).append([(x / S, y / S) for x, y in pts])
+    lens = {n: sum(math.hypot(b2[0] - a2[0], b2[1] - a2[1]) for w in ws for a2, b2 in zip(w, w[1:]))
+            for n, ws in named.items()}
+    for n in sorted(named, key=lambda k: -lens[k])[:RIVER_LABELS]:
+        pts = [p for w in named[n] for p in w]
+        mid = np.mean(pts, axis=0)
+        # beside the river (above, below, either side), nearest the middle first
+        cands = sorted(((x + dx, y + dy) for x, y in pts for dx, dy in ((0, -10), (0, 10), (24, 0), (-24, 0))),
+                       key=lambda q: (q[0] - mid[0]) ** 2 + (q[1] - mid[1]) ** 2)
+        label(n, cands)
+
+    # key, in the empty bottom of the legend column
+    kx, ky = 654, 594
+    dr.line([(kx, ky), (kx + 22, ky)], fill=INK, width=4)
+    dr.line([(kx, ky), (kx + 22, ky)], fill=(255, 255, 255), width=2)
+    dr.polygon([(kx + 16, ky - 4), (kx + 23, ky), (kx + 16, ky + 4)], fill=(255, 255, 255), outline=INK)
+    small = font(11)
+    dr.text((kx + 28, ky), "river,", font=small, anchor="lm", fill=(0, 0, 0))
+    dr.text((kx + 28, ky + 13), "arrow = flow", font=small, anchor="lm", fill=(0, 0, 0))
+    tiny = font(10)
+    dr.text((kx, ky + 34), "Rivers, dams:", font=tiny, anchor="lm", fill=(80, 80, 80))
+    dr.text((kx, ky + 46), "© OpenStreetMap", font=tiny, anchor="lm", fill=(80, 80, 80))
+    return out
+
+
 def get(url, timeout=30):
     try:
         req = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -615,6 +759,22 @@ def main(argv):
             entry["checked"] = now
         images[key] = entry
         print(key, "frames:", len(entry["frames"]))
+
+    # Irene 50 km with the rivers drawn on (a new frame whenever IRS50.gif changes)
+    key = "IRS50-rivers.png"
+    entry = {"frames": carry(key), "checked": (prev.get(key) or {}).get("checked")}
+    rv = load_rivers()
+    b = fetched["IRS50.gif"]
+    im = build_rivers(b, rv) if rv and is_image(b) else None
+    if im is not None:
+        buf = io.BytesIO()
+        im.save(buf, "PNG", optimize=True)  # not quantized: keeps the dBZ colours exact
+        with open(RIVERS_JSON, "rb") as fh:
+            h = hashlib.sha1(b + hashlib.sha1(fh.read()).digest()).hexdigest()
+        entry["frames"] = add(key, entry["frames"], buf.getvalue(), "png", read_time(np.array(im)), h)
+        entry["checked"] = now
+    images[key] = entry
+    print(key, "frames:", len(entry["frames"]))
 
     # positions found by the job for radars RADARS only guesses (see CAL_REFS)
     calib = {}

@@ -572,7 +572,7 @@
     slot.w = x.w; slot.h = x.h;
     slot.btn.addEventListener("click", function () { if (slot.img) openViewer(slot); });
     shownImgs.push(slot);
-    return el("figure", { class: x.own ? "chart wide" : "chart" }, [
+    return el("figure", { class: x.wide ? "chart wide" : "chart" }, [
       el("figcaption", null, [el("strong", { text: x.title })]),
       slot.placeholder, slot.btn, slot.msg
     ]);

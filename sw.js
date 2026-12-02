@@ -3,7 +3,7 @@
 
    It touches only two kinds of request; everything else goes straight to the
    network as if it weren't here (so the page itself is never served stale):
-   - FlyWatch images, and this site's own radar/mosaic.png (built every 15 min by
+   - FlyWatch images, and this site's own radar/mosaic.png + IRS50-rivers.png (built every 15 min by
      tools/radar.py on GitHub Actions): passed through unchanged (no extra
      requests), and the response is kept in PENDING. It's opaque (no CORS), so the worker can't tell a
      picture from an error page: the page says which ones really loaded
@@ -17,7 +17,9 @@
 var PENDING = "sarwx-img-pending-v1", SAVED = "sarwx-img-saved-v1";
 var FW = "https://www.flywatch.com/api/weather/images/";
 var SAVED_PATH = new URL("saved-image/", self.registration.scope).href;
-var OWN = [new URL("radar/mosaic.png", self.registration.scope).href]; // only these: not the loop frames
+var OWN = ["radar/mosaic.png", "radar/IRS50-rivers.png"].map(function (f) {
+  return new URL(f, self.registration.scope).href;
+}); // only these: not the loop frames
 var inflight = {}; // request URL -> promise of its PENDING write
 
 self.addEventListener("install", function () { self.skipWaiting(); });

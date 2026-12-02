@@ -65,14 +65,17 @@
   //          from an earlier day says it isn't today's / tomorrow's chart
   //   loop   true: full screen loops recent copies (see LOOP below)
   //   own    true: built by this site (tools/radar.py on GitHub Actions), not FlyWatch
+  //   wide   true: full width even where the others sit two side by side
   var FW = "https://www.flywatch.com/api/weather/images/individual/";
   var IMAGES = [
     { panel: "storm", title: "SAWS TS probability today",    url: FW + "tsprob_d1.gif", w: 800, h: 600, day: "today" },
     { panel: "storm", title: "SAWS TS probability tomorrow", url: FW + "tsprob_d2.gif", w: 800, h: 600, day: "tomorrow" },
     { panel: "radar", title: "Irene 50 km",  url: FW + "IRS50.gif", w: 750, h: 691, loop: true },
+    // the same with rivers + big dams drawn on, arrows downstream: storms up river (owner, 2026-12-02)
+    { panel: "radar", title: "Irene 50 km · rivers", url: "radar/IRS50-rivers.png", w: 750, h: 691, loop: true, own: true },
     { panel: "radar", title: "Irene 300 km", url: FW + "IRS.gif",   w: 750, h: 691, loop: true },
     // every SAWS radar around Gauteng stitched together; old ones outlined "OLD"
-    { panel: "radar", title: "Radar mosaic", url: "radar/mosaic.png", w: 800, h: 906, loop: true, own: true }
+    { panel: "radar", title: "Radar mosaic", url: "radar/mosaic.png", w: 800, h: 906, loop: true, own: true, wide: true }
   ];
   var RADAR_SOURCE_PAGE = "https://www.flywatch.com/tracking/weather/radar";
 
